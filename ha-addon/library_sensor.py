@@ -360,9 +360,24 @@ def _safe_filename(name):
     return name or "book"
 
 
-def auto_download_loans(jar, books):
+def _still_queued(prev):
+    """True if the .acsm recorded in the state is still waiting in (or being
+    processed from) the input dir — re-downloading it would duplicate it."""
+    name = (prev or {}).get("file")
+    if not name:
+        return False
+    stem = os.path.join(INPUT_DIR, name.removesuffix(".acsm"))
+    return any(os.path.exists(stem + ext) for ext in (".acsm", ".processing"))
+
+
+def auto_download_loans(jar, books, force=False):
     """For each loaned book not already in Calibre, download its .acsm into the
-    input dir so the existing pipeline decrypts and imports it."""
+    input dir so the existing pipeline decrypts and imports it.
+
+    The state file normally prevents re-downloading a book within the same loan
+    period. With force=True (the web-UI button) that record is ignored, so a
+    book whose earlier attempt got lost (crash, failed import) is retried —
+    unless its .acsm is still queued or Calibre already has it."""
     import book_download
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     state = _load_download_state()
@@ -378,10 +393,17 @@ def auto_download_loans(jar, books):
         if fmt and "ebook" not in fmt:
             # Audiobooks (luisterboek) etc. are not .acsm-downloadable.
             continue
-        # Already downloaded for this loan period (same due date)?
+        # Already handled for this loan period (same due date)?
         prev = state.get(cid)
         if prev and prev.get("due") == b.get("due"):
-            continue
+            if _still_queued(prev):
+                print(f">>> Skipping '{title}' — .acsm still queued in {INPUT_DIR}.")
+                continue
+            if not force:
+                print(f">>> Skipping '{title}' — already handled this loan period "
+                      f"({prev.get('status', '?')}); use the Download button to retry.")
+                continue
+            print(f">>> Retrying '{title}' (was {prev.get('status', '?')}, not queued anymore).")
         if _in_calibre_library(title):
             print(f">>> Skipping '{title}' — already in Calibre library.")
             state[cid] = {"due": b.get("due"), "status": "in_library"}
@@ -446,7 +468,7 @@ def main():
         sys.exit(1)
 
     if force_download or os.environ.get("AUTO_DOWNLOAD_LOANS", "").lower() in ("1", "true", "yes"):
-        auto_download_loans(jar, books)
+        auto_download_loans(jar, books, force=force_download)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,19 @@
 # Changelog
 
+## V2.3.4
+
+- **Loans stuck after a crash are retried.** The download state marked a book as
+  handled for the whole loan period as soon as its `.acsm` was fetched, so a book
+  lost to a crash or failed import was never tried again. The "Download loaned
+  e-books" button now retries any loan that is not in Calibre and not still
+  queued in the input folder; the log says why each book is skipped.
+- **Fix add-on crash after processing a book.** Under `set -e`, `process_acsm` /
+  `process_ebook` ended on a false test when a book had an empty email-recipients
+  file, which killed `run.sh`. Both now return explicitly, and the watch loop
+  logs a failed book instead of stopping the add-on.
+- Login diagnostics: the log shows the login name as `kind, length, fingerprint`
+  (short SHA-256 hash; the name itself is not logged).
+
 ## V2.3.3
 
 Fix the bookshelf login: KB moved onlinebibliotheek.nl from the iWelcome/OneWelcome

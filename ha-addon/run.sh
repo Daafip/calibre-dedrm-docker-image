@@ -342,11 +342,16 @@ process_acsm() {
 
     if [ -n "${EXPORTED_EPUB:-}" ]; then
         if [ "$USE_SIDECAR" = true ]; then
-            [ -n "${SIDECAR_RECIPS:-}" ] && send_book_email "$EXPORTED_EPUB" "$SIDECAR_RECIPS"
+            if [ -n "${SIDECAR_RECIPS:-}" ]; then
+                send_book_email "$EXPORTED_EPUB" "$SIDECAR_RECIPS"
+            fi
         else
             send_book_email "$EXPORTED_EPUB"
         fi
     fi
+    # Explicit success: under `set -e` a function whose last command is a false
+    # test (e.g. an empty recipients sidecar) would otherwise kill run.sh.
+    return 0
 }
 
 process_ebook() {
@@ -394,21 +399,27 @@ process_ebook() {
     fi
 
     if [ "$USE_SIDECAR" = true ]; then
-        [ -n "${SIDECAR_RECIPS:-}" ] && send_book_email "$DEST" "$SIDECAR_RECIPS"
+        if [ -n "${SIDECAR_RECIPS:-}" ]; then
+            send_book_email "$DEST" "$SIDECAR_RECIPS"
+        fi
     else
         send_book_email "$DEST"
     fi
+    return 0
 }
 
 while true; do
     for ACSM_FILE in "$INPUT_DIR"/*.acsm; do
         [ -f "$ACSM_FILE" ] || continue
-        process_acsm "$ACSM_FILE"
+        # `|| …` keeps one bad book from taking down the whole add-on.
+        process_acsm "$ACSM_FILE" \
+            || echo ">>> ERROR: processing ${ACSM_FILE##*/} aborted (exit $?)."
     done
     for EBOOK_FILE in "$INPUT_DIR"/*.epub "$INPUT_DIR"/*.pdf "$INPUT_DIR"/*.mobi \
                       "$INPUT_DIR"/*.azw "$INPUT_DIR"/*.azw3 "$INPUT_DIR"/*.cbz "$INPUT_DIR"/*.fb2; do
         [ -f "$EBOOK_FILE" ] || continue
-        process_ebook "$EBOOK_FILE"
+        process_ebook "$EBOOK_FILE" \
+            || echo ">>> ERROR: importing ${EBOOK_FILE##*/} aborted (exit $?)."
     done
     sleep 30
 done
