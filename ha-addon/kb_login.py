@@ -20,6 +20,7 @@ Usage:
   KB_USERNAME=... KB_PASSWORD=... python3 kb_login.py
   (set KB_DUMP_HTML=/path/page.html to save the fetched bookshelf page)
 """
+import hashlib
 import html as html_lib
 import http.cookiejar
 import json
@@ -114,8 +115,24 @@ def _auth0_error(page):
     return "; ".join(seen) or None
 
 
+def describe_login_id(username):
+    """Non-reversible summary of the login name, to compare configs without
+    showing it: kind, length and a short SHA-256 fingerprint of the exact string."""
+    if "@" in username:
+        kind = "email"
+    elif username.isdigit():
+        kind = "number"
+    else:
+        kind = "username"
+    odd = [hex(ord(c)) for c in username if ord(c) > 126 or ord(c) < 32]
+    fp = hashlib.sha256(username.encode("utf-8")).hexdigest()[:8]
+    return (f"{kind}, {len(username)} chars, fingerprint {fp}"
+            + (f", non-ASCII/control chars {odd}" if odd else ""))
+
+
 def login(username, password):
     """Return (jar, bookshelf_html) on success. Raises RuntimeError otherwise."""
+    log(f"logging in as: {describe_login_id(username)}")
     opener, jar = _new_opener()
 
     # Step 0 — hit the bookshelf; follow the redirects to the Auth0 login page.
