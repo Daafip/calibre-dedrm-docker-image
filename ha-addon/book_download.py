@@ -13,6 +13,7 @@ Used by library_sensor.py; can also be run standalone for testing:
 """
 import os
 import sys
+import time
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
@@ -70,11 +71,18 @@ def _filename_from_response(resp, fallback):
 def download_acsm(opener, book_url, fallback_name="book.acsm"):
     """Return (filename, content_bytes) for the book's .acsm.
     Raises BookNotAvailable if the book has no download option."""
-    req = urllib.request.Request(_encode_url(book_url), headers=dict(_BROWSER_HEADERS))
-    with opener.open(req, timeout=30) as resp:
-        html = _read_body(resp)
-
-    dl_url = find_download_url(html)
+    # The site occasionally serves a stripped (~30 KB) detail page without the
+    # download button; a second fetch a moment later is normally complete.
+    dl_url = None
+    for attempt in range(2):
+        if attempt:
+            time.sleep(3)
+        req = urllib.request.Request(_encode_url(book_url), headers=dict(_BROWSER_HEADERS))
+        with opener.open(req, timeout=30) as resp:
+            html = _read_body(resp)
+        dl_url = find_download_url(html)
+        if dl_url:
+            break
     if not dl_url:
         raise BookNotAvailable("no download button on the catalogue page")
     if dl_url.startswith("/"):

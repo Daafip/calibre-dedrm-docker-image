@@ -1,5 +1,18 @@
 # Changelog
 
+## V2.3.5
+
+- **Fix: loaned books were never auto-downloaded.** KB changed the bookshelf links
+  from `/catalogus/<number>/…` to `/catalogus/isbn/<ISBN>/…`; the parser found no
+  catalogue id, so every book was skipped without a log line. Both link styles
+  are recognised now (`catalogue_id` is the ISBN for the new style), and every
+  skipped book is logged with the reason.
+- **Per-book download in the web UI.** The page lists the loaned books from the
+  last bookshelf check with due date and download status, each with its own
+  Download/Retry button (`library_sensor.py --download-book <id>`).
+- A book page that comes back without the download button (seen occasionally)
+  is fetched once more before the book is reported as not available.
+
 ## V2.3.4
 
 - **Loans stuck after a crash are retried.** The download state marked a book as

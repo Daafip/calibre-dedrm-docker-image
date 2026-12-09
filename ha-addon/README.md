@@ -75,7 +75,8 @@ The add-on creates **`sensor.onlinebibliotheek_boekenplank`**:
 
 - **state**: number of books currently on loan
 - **attributes**: `books` (list with `title`, `author`, `format`, `due` ISO date,
-  `catalogue_id`, `url`), `titles` (flat list of titles), `stale` (bool),
+  `catalogue_id` (catalogue number, or the ISBN for newer `/catalogus/isbn/…`
+  links), `url`), `titles` (flat list of titles), `stale` (bool),
   `last_fetch_success` (timestamp)
 
 The last successful result is cached in `/data/library_boekenplank.json`
@@ -105,6 +106,13 @@ skipped. Note this triggers Adobe fulfillment, hence it is off by default.
 shows a **Download loaned e-books to Calibre** button that fetches any loaned
 e-books not yet in your library on demand (same as `auto_download_loans`, but
 manual). It may take a minute while it logs in and downloads.
+
+Above that button the web UI lists the loaned books from the last bookshelf
+check, with their due date and download status (*not downloaded*, *downloaded*,
+*in Calibre*). Each e-book has its own **Download** / **Retry** button that
+fetches just that book again — also when an earlier attempt was recorded as
+done or the book is already in Calibre (only a copy still waiting in the input
+folder is not downloaded twice).
 
 **Manual drop:** Place `.acsm` files in `/share/calibre-dedrm/input/` via SSH, Samba, or the HA File Editor add-on.
 

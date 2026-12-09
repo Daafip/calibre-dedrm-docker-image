@@ -112,9 +112,12 @@ class _BookshelfParser(HTMLParser):
             if href.startswith("/"):
                 href = "https://www.onlinebibliotheek.nl" + href
             self._cur["url"] = href
-            m = re.search(r"/catalogus/(\d+)/", href)
+            # Two link styles: /catalogus/<PPN>/<slug> (until Nov 2026) and
+            # /catalogus/isbn/<ISBN>/<slug> (since Dec 2026). The id is the key
+            # of the download state, so both must yield one.
+            m = re.search(r"/catalogus/(?:isbn/)?(\d[\dXx]*)/", href)
             if m:
-                self._cur["catalogue_id"] = m.group(1)
+                self._cur["catalogue_id"] = m.group(1).upper()
         elif tag == "span" and "creator" in classes:
             self._capture, self._buf = "author", []
         elif tag == "span" and "title" in classes:
@@ -370,28 +373,44 @@ def _still_queued(prev):
     return any(os.path.exists(stem + ext) for ext in (".acsm", ".processing"))
 
 
-def auto_download_loans(jar, books, force=False):
+def book_key(book):
+    """Stable id of a loan for the download state and the web UI: the catalogue
+    id (PPN or ISBN) when the link has one, else the link itself."""
+    return book.get("catalogue_id") or book.get("url")
+
+
+def auto_download_loans(jar, books, force=False, only=None):
     """For each loaned book not already in Calibre, download its .acsm into the
     input dir so the existing pipeline decrypts and imports it.
 
     The state file normally prevents re-downloading a book within the same loan
     period. With force=True (the web-UI button) that record is ignored, so a
     book whose earlier attempt got lost (crash, failed import) is retried —
-    unless its .acsm is still queued or Calibre already has it."""
+    unless its .acsm is still queued or Calibre already has it.
+
+    only=<book_key>: download just that one book (per-book button in the web
+    UI). Implies force and also skips the Calibre check — the user asked for it."""
     import book_download
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     state = _load_download_state()
     os.makedirs(INPUT_DIR, exist_ok=True)
+    if only is not None:
+        force = True
+        books = [b for b in books if book_key(b) == only]
+        if not books:
+            print(f">>> Book {only!r} is no longer on the bookshelf — nothing to download.")
     new = 0
     for b in books:
-        cid = b.get("catalogue_id")
+        cid = book_key(b)
         url = b.get("url")
         title = b.get("title") or "book"
         if not cid or not url:
+            print(f">>> Skipping '{title}' — no link found on the bookshelf page.")
             continue
         fmt = (b.get("format") or "").lower()
         if fmt and "ebook" not in fmt:
             # Audiobooks (luisterboek) etc. are not .acsm-downloadable.
+            print(f">>> Skipping '{title}' — {fmt}, not an e-book.")
             continue
         # Already handled for this loan period (same due date)?
         prev = state.get(cid)
@@ -404,7 +423,7 @@ def auto_download_loans(jar, books, force=False):
                       f"({prev.get('status', '?')}); use the Download button to retry.")
                 continue
             print(f">>> Retrying '{title}' (was {prev.get('status', '?')}, not queued anymore).")
-        if _in_calibre_library(title):
+        if only is None and _in_calibre_library(title):
             print(f">>> Skipping '{title}' — already in Calibre library.")
             state[cid] = {"due": b.get("due"), "status": "in_library"}
             continue
@@ -439,6 +458,14 @@ def main():
     # --download-now forces the auto-download regardless of the AUTO_DOWNLOAD_LOANS
     # toggle (used by the "Download now" button in the web UI).
     force_download = "--download-now" in sys.argv
+    # --download-book <key> downloads one loan (per-book button in the web UI).
+    only_book = None
+    if "--download-book" in sys.argv:
+        i = sys.argv.index("--download-book")
+        if i + 1 >= len(sys.argv):
+            raise SystemExit("--download-book needs the book's catalogue id")
+        only_book = sys.argv[i + 1]
+        force_download = True
 
     try:
         jar, html = get_bookshelf()
@@ -468,7 +495,7 @@ def main():
         sys.exit(1)
 
     if force_download or os.environ.get("AUTO_DOWNLOAD_LOANS", "").lower() in ("1", "true", "yes"):
-        auto_download_loans(jar, books, force=force_download)
+        auto_download_loans(jar, books, force=force_download, only=only_book)
 
 
 if __name__ == "__main__":

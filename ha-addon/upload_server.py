@@ -8,10 +8,14 @@ import os
 import pathlib
 import subprocess
 import urllib.parse
+from datetime import datetime
 
 INPUT_DIR = os.environ.get("INPUT_DIR", "/share/calibre-dedrm/input")
 PORT = int(os.environ.get("INGRESS_PORT", "8099"))
 LIBRARY_SENSOR = os.environ.get("LIBRARY_SENSOR_PATH", "/library_sensor.py")
+# Written by library_sensor: last bookshelf result + per-loan download record.
+CACHE_FILE = os.environ.get("CACHE_FILE", "/data/library_boekenplank.json")
+DOWNLOAD_STATE_FILE = os.environ.get("DOWNLOAD_STATE_FILE", "/data/library_downloaded.json")
 # The "Download loaned e-books" button only appears when login is configured.
 DOWNLOAD_ENABLED = bool(
     os.environ.get("KB_USERNAME", "").strip() and os.environ.get("KB_PASSWORD", "").strip()
@@ -69,18 +73,80 @@ def _build_email_toggle() -> str:
 _EMAIL_TOGGLE = _build_email_toggle()
 
 
+def _read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _book_key(book) -> str:
+    # Same key as library_sensor.book_key: catalogue id (PPN/ISBN), else the link.
+    return book.get("catalogue_id") or book.get("url") or ""
+
+
+def _fmt_due(iso) -> str:
+    try:
+        return datetime.fromisoformat(iso).strftime("%d-%m-%Y")
+    except (TypeError, ValueError):
+        return ""
+
+
+def _build_book_list() -> str:
+    """Loaned books from the last bookshelf check, each with a download button."""
+    cache = _read_json(CACHE_FILE, {})
+    books = cache.get("books") or []
+    if not books:
+        return '<p class="book-empty">No loaned books found at the last check.</p>'
+    state = _read_json(DOWNLOAD_STATE_FILE, {})
+    rows = []
+    for b in books:
+        key = _book_key(b)
+        fmt = (b.get("format") or "").lower()
+        prev = state.get(key) or {}
+        if fmt and "ebook" not in fmt:
+            status, cls, label = fmt, "st-none", None
+        elif prev.get("due") != b.get("due"):
+            status, cls, label = "not downloaded", "st-none", "Download"
+        elif prev.get("status") == "in_library":
+            status, cls, label = "in Calibre", "st-ok", "Download again"
+        else:
+            status, cls, label = "downloaded", "st-ok", "Retry"
+        meta = " · ".join(x for x in (
+            html.escape(b.get("author") or ""),
+            f"due {_fmt_due(b.get('due'))}" if b.get("due") else "",
+        ) if x) + f' <span class="book-status {cls}">{html.escape(status)}</span>'
+        btn = (f'<button type="submit" name="book" value="{html.escape(key)}" '
+               f'class="book-btn">{label}</button>') if (label and key) else ""
+        rows.append(f"""
+    <div class="book-row">
+      <div class="book-info">
+        <div class="book-title">{html.escape(b.get("title") or "?")}</div>
+        <div class="book-meta">{meta}</div>
+      </div>
+      {btn}
+    </div>""")
+    when = html.escape((cache.get("fetched_at") or "").replace("T", " ")[:16])
+    foot = f'\n    <div class="book-foot">Bookshelf as of {when}</div>' if when else ""
+    return f"""
+  <form method="post" id="bookform" class="book-list">
+    <input type="hidden" name="action" value="download_book">{"".join(rows)}{foot}
+  </form>"""
+
+
 def _build_download_section() -> str:
     if not DOWNLOAD_ENABLED:
         return ""
-    return """
-<form method="post" id="dlform" class="dl-section">
-  <input type="hidden" name="action" value="download_loans">
+    return f"""
+<div class="dl-section">
   <div class="dl-label">onlinebibliotheek.nl</div>
-  <button type="submit" id="dlbtn" class="secondary">⬇ Download loaned e-books to Calibre</button>
-</form>"""
-
-
-_DOWNLOAD_SECTION = _build_download_section()
+  {_build_book_list()}
+  <form method="post" id="dlform">
+    <input type="hidden" name="action" value="download_loans">
+    <button type="submit" id="dlbtn" class="secondary">⬇ Download loaned e-books to Calibre</button>
+  </form>
+</div>"""
 
 PAGE = """\
 <!DOCTYPE html>
@@ -226,6 +292,22 @@ PAGE = """\
     letter-spacing: .05em;
     margin-bottom: 2px;
   }}
+  .book-list {{ margin: 6px 0 4px; }}
+  .book-row {{
+    display: flex; align-items: center; gap: 12px;
+    padding: 9px 0; border-bottom: 1px solid #eee;
+  }}
+  .book-info {{ flex: 1; min-width: 0; }}
+  .book-title {{ font-weight: 600; font-size: .95em; overflow-wrap: anywhere; }}
+  .book-meta {{ font-size: .8em; color: #777; margin-top: 2px; }}
+  .book-status {{ padding: 1px 7px; border-radius: 10px; white-space: nowrap; }}
+  .st-ok {{ background: #e8f5e9; color: #1b5e20; }}
+  .st-none {{ background: #f0f2f5; color: #555; }}
+  button.book-btn {{
+    width: auto; margin: 0; padding: 6px 12px; font-size: .82em;
+    white-space: nowrap; flex-shrink: 0;
+  }}
+  .book-foot, .book-empty {{ font-size: .78em; color: #999; margin: 8px 0 0; }}
   button.secondary {{ margin-top: 8px; background: #5c6bc0; }}
   button.secondary:hover {{ background: #3f51b5; }}
   button.secondary:disabled {{ background: #c5cae9; }}
@@ -286,6 +368,10 @@ PAGE = """\
   .email-section-label, .dl-label, .ql-label {{ color: #aaa; }}
   .ok {{ background: #183521; color: #b7e1c0; }}
   .err {{ background: #3a1d1d; color: #ffb4ab; }}
+  .book-row {{ border-color: #383838; }}
+  .book-meta {{ color: #a6a6a6; }}
+  .st-ok {{ background: #183521; color: #b7e1c0; }}
+  .st-none {{ background: #2b2b2b; color: #c5c5c5; }}
   .ql-btn:hover {{ background: #03a9f4; color: #fff; }}
   .theme-toggle {{
     display: block;
@@ -316,6 +402,10 @@ PAGE = """\
   body.light .email-section-label, body.light .dl-label, body.light .ql-label {{ color: #999; }}
   body.light .ok {{ background: #e8f5e9; color: #1b5e20; }}
   body.light .err {{ background: #fdecea; color: #b71c1c; }}
+  body.light .book-row {{ border-color: #eee; }}
+  body.light .book-meta {{ color: #777; }}
+  body.light .st-ok {{ background: #e8f5e9; color: #1b5e20; }}
+  body.light .st-none {{ background: #f0f2f5; color: #555; }}
   body.light .theme-toggle:hover {{ background: #f0f2f5; color: #333; }}
 </style>
 </head>
@@ -388,6 +478,19 @@ PAGE = """\
   document.getElementById('form').addEventListener('submit', function() {{
     btn.disabled = true; btn.textContent = 'Uploading…';
   }});
+  var bookform = document.getElementById('bookform');
+  if (bookform) {{
+    bookform.addEventListener('submit', function(ev) {{
+      var b = ev.submitter;
+      if (!b) return;
+      // Copy the value into a hidden field: a disabled button is not submitted.
+      var h = document.createElement('input');
+      h.type = 'hidden'; h.name = 'book'; h.value = b.value;
+      bookform.appendChild(h);
+      bookform.querySelectorAll('button').forEach(function(x) {{ x.disabled = true; }});
+      b.textContent = 'Downloading…';
+    }});
+  }}
   var dlform = document.getElementById('dlform');
   if (dlform) {{
     dlform.addEventListener('submit', function() {{
@@ -416,8 +519,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # The "Download loaned e-books" button posts a urlencoded action.
         if "application/x-www-form-urlencoded" in ct:
             params = urllib.parse.parse_qs(body.decode("utf-8", "replace"))
-            if params.get("action", [""])[0] == "download_loans":
+            action = params.get("action", [""])[0]
+            if action == "download_loans":
                 return self._handle_download_loans()
+            if action == "download_book":
+                key = params.get("book", [""])[0].strip()
+                if not key or len(key) > 500:
+                    return self._html(400, '<div class="msg err">No book selected.</div>')
+                return self._handle_download_loans(book=key)
 
         try:
             msg_bytes = f"Content-Type: {ct}\r\n\r\n".encode() + body
@@ -449,11 +558,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as exc:
             self._html(400, f'<div class="msg err">Error: {html.escape(str(exc))}</div>')
 
-    def _handle_download_loans(self):
-        """Run library_sensor --download-now and report what was queued."""
+    def _handle_download_loans(self, book=None):
+        """Run library_sensor --download-now (or --download-book <key> for one
+        book) and report what was queued."""
+        args = ["--download-book", book] if book else ["--download-now"]
         try:
             proc = subprocess.run(
-                ["python3", LIBRARY_SENSOR, "--download-now"],
+                ["python3", LIBRARY_SENSOR, *args],
                 capture_output=True, text=True, timeout=600,
             )
         except subprocess.TimeoutExpired:
@@ -468,6 +579,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         unavailable = [l.split("Not available for download: '", 1)[1].split("'", 1)[0]
                        for l in lines_out if "Not available for download: '" in l]
         skipped = [l for l in lines_out if "already in Calibre" in l]
+        # Single-book requests: show why nothing happened (still queued, gone…).
+        notes = [l.split(">>> ", 1)[1] for l in lines_out
+                 if book and (">>> Skipping '" in l or ">>> Book " in l)]
         summary = next((l for l in lines_out if "Auto-download:" in l), "")
 
         if proc.returncode != 0 and not downloaded and not unavailable:
@@ -479,6 +593,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             parts.append(f"⬇ <strong>{html.escape(t)}</strong> queued for import.")
         for t in unavailable:
             parts.append(f'⚠️ Book "<strong>{html.escape(t)}</strong>" not available for download.')
+        parts.extend(html.escape(n) for n in notes)
         if not parts:
             parts.append(html.escape(summary.replace(">>> ", "")) or "Nothing new to download.")
         note = f" ({len(skipped)} already in library)" if skipped else ""
@@ -488,7 +603,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _html(self, code: int, message: str):
         body = PAGE.format(message=message, email_toggle=_EMAIL_TOGGLE,
-                           download_section=_DOWNLOAD_SECTION, quick_links=_QUICK_LINKS).encode()
+                           download_section=_build_download_section(),
+                           quick_links=_QUICK_LINKS).encode()
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
